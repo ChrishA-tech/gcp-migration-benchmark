@@ -63,3 +63,81 @@ The driver checks the migrated dataset before each run, warms up each worker, th
 Record the median p95, throughput, estimated cost per million queries, migration timings, and all three infrastructure configurations when presenting results. A read-only workload and a single configuration per database support conclusions about that experiment. No cloud benchmark results are included in this archive.
 
 [Compute Engine pricing](https://cloud.google.com/compute/pricing) · [AlloyDB pricing](https://cloud.google.com/alloydb/pricing) · [Spanner pricing](https://cloud.google.com/spanner/pricing)
+
+## Data source and retrieval
+
+There is no external or live dataset in this repository. The orders are
+synthetic and are generated in the source PostgreSQL database by
+`seed_source` in `benchmark.py`: `order_id` runs from 1 to the requested row
+count, `customer_id` is `id % 10000`, and `amount_cents` is
+`(id * 37) % 100000`. The operator provisions Compute Engine, AlloyDB and
+Spanner in their own Google Cloud project and supplies `SOURCE_DSN`,
+`ALLOYDB_DSN`, `GOOGLE_CLOUD_PROJECT`, `SPANNER_INSTANCE` and
+`SPANNER_DATABASE` through the environment, as described above. Hourly costs
+are operator-configured values passed with `--hourly-usd`; the code does not
+fetch pricing. No cloud benchmark results are committed, so any numbers a
+reader produces are from their own run, region and configuration, and should
+be reported with the retrieval date of the pricing rates they used.
+
+## Error handling
+
+- Migration refuses a non-empty destination table, and fails if the source is
+  empty or if the destination row count and SHA-256 checksum do not match the
+  source fingerprint computed during the copy.
+- A benchmark run re-fingerprints the target first and fails before timing if
+  the row count or checksum differs from the verified migration dataset.
+- Each read checks that it returned exactly the requested width (1 or 20
+  rows); a short or long result raises instead of being timed as a success.
+- If any worker raises, the start barrier is aborted and the exception
+  propagates out of the thread pool, so a partial run is not summarised.
+- `compare.py` rejects run sets that do not cover all three backends with a
+  matching workload (rows, checksum, seed, workers, queries, warmup), and
+  rejects differing hourly costs within one backend.
+- The command line rejects fewer than 20 seed rows, a non-positive batch size,
+  and a non-finite or non-positive hourly cost. Missing environment variables
+  and database connection errors propagate; there is no retry, no change
+  capture and no automatic cleanup, so a part-finished copy is retried only
+  after recreating the disposable target table.
+
+## Error analysis and limitations
+
+- This is one synthetic table with deterministic, near-uniform keys. It has no
+  skew, no secondary indexes, no writes during the read phase and no joins, so
+  it cannot show how the three engines behave under a real application schema.
+- The workload is read-only: 80% point reads and 20% twenty-row primary-key
+  range reads, one request in flight per worker, with latency measured on the
+  client, so network and runner overhead are included in every sample.
+- Percentiles use the nearest-rank method over the pooled worker samples, and
+  throughput is total successful queries over elapsed wall-clock time.
+  `compare.py` reports the median of each run-level metric across trials, which
+  hides trial-to-trial spread unless the individual run files are also shown.
+- Cost per million queries is an estimate from the configured hourly rate and
+  measured throughput. It excludes discounts, minimum charges and anything the
+  operator did not fold into the hourly figure, such as backups or network
+  egress.
+- One configuration per database in one region supports conclusions about that
+  experiment only. Cache state, `ANALYZE`, machine type, disk and Spanner
+  compute capacity all move the result and must be recorded with it.
+- Because no measured results are committed, this repository makes no claim
+  about which backend is faster or cheaper.
+
+## Run and test
+
+Follow "Seed and migrate" and "Measure price-performance" above for a cloud
+run. The unit tests need no cloud account, because the PostgreSQL and Spanner
+clients are imported lazily inside `connect`:
+
+```bash
+python -m pip install pytest
+python -m pytest -q
+```
+
+The tests cover workload repeatability and key bounds, the throughput,
+percentile and cost arithmetic, the cross-engine digest encoding, and the
+comparison medians and mismatch rejection. Continuous integration runs the
+same tests plus a compile check on every Python file; it does not provision
+Google Cloud resources.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

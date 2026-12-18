@@ -51,3 +51,32 @@ class BenchmarkTest(unittest.TestCase):
             paths[-1].write_text(json.dumps(row))
             with self.assertRaisesRegex(ValueError, "matching runs"):
                 compare(paths)
+
+    def test_percentile_bounds_and_compare_rejects_hourly_mismatch(self):
+        from benchmark import percentile
+        from compare import compare
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.assertEqual(percentile([0.004, 0.001, 0.003, 0.002], 0.5), 0.002)
+        self.assertEqual(percentile([0.004, 0.001], 0.95), 0.004)
+        with TemporaryDirectory() as directory:
+            paths = []
+            for backend, hourly in (("compute", 1), ("alloydb", 2), ("spanner", 3)):
+                path = Path(directory) / f"{backend}.json"
+                row = dict(backend=backend, rows=100, sha256="test", seed=42,
+                           workers=2, queries_per_worker=10, warmup_per_worker=5,
+                           configured_hourly_usd=hourly, queries_per_second=100,
+                           p50_ms=1, p95_ms=2, estimated_usd_per_million_queries=5)
+                path.write_text(json.dumps(row))
+                paths.append(path)
+            # A second alloydb run at a different hourly cost must be rejected.
+            extra = Path(directory) / "extra.json"
+            row = json.loads(paths[1].read_text())
+            row["configured_hourly_usd"] = 9
+            extra.write_text(json.dumps(row))
+            with self.assertRaisesRegex(ValueError, "Hourly cost differs"):
+                compare(paths + [extra])
+            with self.assertRaisesRegex(ValueError, "matching runs"):
+                compare(paths[:2])
